@@ -4,7 +4,7 @@ import type { Socket } from 'net';
 import type { Express, Request, Response } from 'express';
 import { WebSocketServer } from 'ws';
 import type { ServerOptions, WebSocket } from 'ws';
-import { isOriginAllowed, requestHost } from './origin';
+import { isOriginAllowed, requestAddress } from './origin';
 import type { AllowedOrigins } from './origin';
 import type { KustoLog } from './types';
 
@@ -52,7 +52,8 @@ export function attachServer(server: Server, app: Express, options: UpgradeOptio
             if (req.method !== 'GET') return refuse(socket, 405, 'Allow: GET\r\n');
             if (hasBody(req)) return refuse(socket, 400);
             if (!isOriginAllowed(req, app, origins)) {
-                warn(`[kusto-socket] Refused a WebSocket from ${req.headers.origin}, because this server was addressed as '${requestHost(req, app)}'. `
+                const { secure, host } = requestAddress(req, app);
+                warn(`[kusto-socket] Refused a WebSocket from ${req.headers.origin}, because this server was addressed as '${secure ? 'https://' : ''}${host}'. `
                     + 'Add the site to `origins` if it is yours. Behind a proxy, check that it passes the Host header on.');
                 return refuse(socket, 403);
             }
@@ -199,6 +200,11 @@ function refuse(socket: Socket, status: number, headers = ''): void {
  * the 'upgrade' listener. Put it back without the offer, so that Node serves it as an ordinary request.
  */
 function serveAsHttp(server: Server, req: IncomingMessage, socket: Socket, head: Buffer): void {
+    // Node drops headers above this number. If the length of the body was among them, the body would pass
+    // for the next request, and a client could slip requests past a proxy that way.
+    const kept = server.maxHeadersCount ?? 1000;
+    if (kept > 0 && req.rawHeaders.length >= kept * 2) return refuse(socket, 431);
+
     const isOffer = (name: string) => /^\s*(upgrade|http2-settings)\s*$/i.test(name);
     const lines = [`${req.method} ${req.url} HTTP/${req.httpVersion}`];
     for (let i = 0; i < req.rawHeaders.length; i += 2) {

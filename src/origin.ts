@@ -1,4 +1,5 @@
 import type { IncomingMessage } from 'http';
+import type { TLSSocket } from 'tls';
 import type { Express } from 'express';
 
 /** Origins as a browser would send them, or `'*'` for all. */
@@ -29,17 +30,22 @@ export function isOriginAllowed(req: IncomingMessage, app: Express, allowed: All
     if (allowed === '*' || origin === undefined) return true;
     const from = parseUrl(origin);
     if (!from?.host) return false; // includes "null", which sandboxed pages send
-    // The same scheme on both sides makes `example.com` and `example.com:443` compare equal.
-    return allowed.has(serialize(from)) || from.host === parseUrl(`${from.protocol}//${requestHost(req, app)}`)?.host;
+    if (allowed.has(serialize(from))) return true;
+    const { secure, host } = requestAddress(req, app);
+    // Without TLS on this side the scheme is unknown, because a proxy may have ended TLS. Then only the host counts.
+    const own = parseUrl(`${secure ? 'https:' : from.protocol}//${host}`);
+    return own !== undefined && serialize(from) === serialize(own);
 }
 
-/** Host the client asked for. A proxy's word counts only if the app trusts that proxy, as in Express. */
-export function requestHost(req: IncomingMessage, app: Express): string {
-    const forwarded = req.headers['x-forwarded-host'];
-    if (forwarded && app.get('trust proxy fn')(req.socket.remoteAddress, 0)) {
-        return String(forwarded).split(',')[0].trim();
-    }
-    return req.headers.host ?? '';
+/** What the client asked for. A proxy's word counts only if the app trusts that proxy, as in Express. */
+export function requestAddress(req: IncomingMessage, app: Express): { secure: boolean; host: string } {
+    const trusted: boolean = app.get('trust proxy fn')(req.socket.remoteAddress, 0);
+    const forwarded = (name: string) => (trusted ? String(req.headers[name] ?? '').split(',')[0].trim() : '');
+    const protocol = forwarded('x-forwarded-proto').toLowerCase();
+    return {
+        secure: protocol ? protocol === 'https' || protocol === 'wss' : (req.socket as TLSSocket).encrypted === true,
+        host: forwarded('x-forwarded-host') || (req.headers.host ?? ''),
+    };
 }
 
 function serialize(url: URL): string {

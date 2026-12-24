@@ -69,12 +69,15 @@ describe.each(EXPRESS)('handshake (%s)', (_name, pkg) => {
         await expect(connect(h, '/chat', { origin: 'null' })).rejects.toThrow('HTTP 403');
     });
 
-    test('origin: X-Forwarded-Host counts only behind a trusted proxy', async () => {
-        const opts = { origin: 'https://site.example', headers: { 'X-Forwarded-Host': 'site.example' } };
+    test('origin: X-Forwarded-Host and X-Forwarded-Proto count only behind a trusted proxy', async () => {
+        const headers = { 'X-Forwarded-Host': 'site.example', 'X-Forwarded-Proto': 'https' };
         const direct = await boot(pkg, ({ mount }) => mount('/chat').WS(hello));
-        await expect(connect(direct, '/chat', opts)).rejects.toThrow('HTTP 403');
+        await connect(direct, '/chat', { origin: `http://127.0.0.1:${direct.port}`, headers });
+        await expect(connect(direct, '/chat', { origin: 'https://site.example', headers })).rejects.toThrow('HTTP 403');
         const proxied = await boot(pkg, ({ app, mount }) => { app.set('trust proxy', 1); mount('/chat').WS(hello); });
-        await connect(proxied, '/chat', opts);
+        await connect(proxied, '/chat', { origin: 'https://site.example', headers });
+        await expect(connect(proxied, '/chat', { origin: 'http://site.example', headers })).rejects.toThrow('HTTP 403');
+        expect(proxied.log.Warn).toHaveBeenCalledWith(expect.stringMatching(/from http:\/\/site\.example, .* as 'https:\/\/site\.example'/));
     });
 
     test.each([
@@ -98,6 +101,20 @@ describe.each(EXPRESS)('handshake (%s)', (_name, pkg) => {
         s.write(post('Upgrade, HTTP2-Settings, close', 'Transfer-Encoding: chunked\r\n\r\n9\r\n{"b":"2"}\r\n0\r\n\r\n'));
         await until(() => out.includes('{"got":{"b":"2"},"empty":""}') && s.closed);
         expect(await (await connect(h, '/chat')).next()).toBe('hi');
+    });
+
+    test.each([
+        ['more headers than Node keeps', null, 1100, [], '431'],
+        ['more headers than maxHeadersCount', 50, 100, [], '431'],
+        ['very many headers but no limit', 0, 1100, ['/outer'], '200'],
+    ])('the body of an h2c request with %s never passes for another request', async (_n, maxHeadersCount, count, requests, status) => {
+        const seen: string[] = [];
+        const h = await boot(pkg, ({ app }) => app.use((req: any, res: any) => { seen.push(req.url); res.end(); }));
+        Object.assign(h.server, { shouldUpgradeCallback: () => true, keepAliveTimeout: 20, keepAliveTimeoutBuffer: 0, maxHeadersCount });
+        const inner = 'GET /inner HTTP/1.1\r\nHost: a\r\n\r\n';
+        const answer = await raw(h, 'POST /outer HTTP/1.1\r\nHost: a\r\nConnection: Upgrade\r\nUpgrade: h2c\r\n'
+            + `${'a:b\r\n'.repeat(count)}Content-Length: ${inner.length}\r\n\r\n${inner}`);
+        expect([seen, answer.slice(9, 12)]).toEqual([requests, status]);
     });
 
     test('the keep-alive timeout of an answer does not cut an h2c request that was waiting behind it', async () => {
@@ -278,7 +295,25 @@ test.each([
     ['https://a.example', undefined, [], false],
 ])('origin %s at host %s with %p is allowed: %p', (origin, host, origins, expected) => {
     const req: any = { headers: { origin, host }, socket: {} };
-    expect(isOriginAllowed(req, {} as any, parseOrigins(origins))).toBe(expected);
+    expect(isOriginAllowed(req, { get: () => () => false } as any, parseOrigins(origins))).toBe(expected);
+});
+
+test.each([
+    // page, X-Forwarded-Proto from a trusted proxy, whether the server itself uses TLS, expected
+    ['https://a.example', 'https', false, true],
+    ['http://a.example', 'https', false, false],
+    ['http://a.example', 'wss', false, false],
+    ['http://a.example', 'https, http', false, false],
+    ['http://a.example', undefined, true, false],
+    ['https://a.example', undefined, true, true],
+    ['http://a.example', 'http', true, true],
+    // Without TLS on this side the page may still have it, because a proxy in between can end it and say nothing.
+    ['https://a.example', undefined, false, true],
+    ['https://a.example', 'http', false, true],
+    ['http://a.example', undefined, false, true],
+])('page %s, X-Forwarded-Proto %s, TLS %s: allowed %p', (origin, proto, encrypted, expected) => {
+    const req: any = { headers: { origin, host: 'a.example', 'x-forwarded-proto': proto }, socket: { encrypted } };
+    expect(isOriginAllowed(req, { get: () => () => true } as any, parseOrigins([]))).toBe(expected);
 });
 
 test.each([

@@ -109,7 +109,10 @@ export interface SocketClient {
  * that connection is closed, with 1011.
  */
 export interface SocketHandlers {
-    /** The connection is open. Messages wait until a returned promise settles. */
+    /**
+     * The connection is open. Until a returned promise settles, the client's messages wait, and so do rooms
+     * and broadcasts for it. A client that is closed here never gets them.
+     */
     open?(client: SocketClient, req: Request): unknown;
     /** Text arrives as a string, binary data as a Buffer. */
     message?(client: SocketClient, data: string | Buffer): unknown;

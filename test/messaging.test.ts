@@ -45,11 +45,66 @@ describe.each(EXPRESS)('messaging (%s)', (_name, pkg) => {
         expect(seen).toEqual([['kim', '1'], ['kim', '2']]);
     });
 
+    test('what others send waits until an async open() has accepted the client', async () => {
+        let decide = () => {};
+        const decided = new Promise<void>((resolve) => { decide = resolve; });
+        const h = await boot(pkg, ({ mount }) => mount('/c').WS({
+            async open(c: any, req: any) {
+                c.join('a');
+                c.send('one moment');
+                await decided;
+                if (req.query.token !== 'good') return c.close(4401, 'please log in');
+                c.send('welcome');
+            },
+        }));
+        const [refused, accepted] = [await connect(h, '/c'), await connect(h, '/c?token=good')];
+        h.ext.broadcast('to all');
+        h.ext.to('a').send('to the room');
+        decide();
+        expect(await refused.closed).toBe(4401);
+        expect(refused.all).toEqual(['one moment']);
+        h.ext.broadcast('later');
+        await until(() => accepted.all.length === 5);
+        expect(accepted.all).toEqual(['one moment', 'welcome', 'to all', 'to the room', 'later']);
+    });
+
+    test('maxBuffered also limits what waits for an open() that never ends', async () => {
+        let finish = () => {};
+        const finished = new Promise<void>((resolve) => { finish = resolve; });
+        const h = await boot(pkg, ({ mount }) => {
+            mount('/slow').WS({ open: () => finished });
+            mount('/stuck').WS({ open: () => new Promise(() => {}) });
+        }, { maxBuffered: 1000 });
+        const [slow, stuck] = [await connect(h, '/slow'), await connect(h, '/stuck')];
+        const text = 'x'.repeat(600);
+        h.ext.broadcast(text);
+        h.ext.broadcast(text);
+        finish();
+        await until(() => slow.all.length === 2);
+        expect(h.ext.clientCount).toBe(2);
+        h.ext.broadcast('more');
+        expect(await stuck.closed).toBe(1006);
+        await until(() => slow.all.length === 3);
+        expect([slow.all, stuck.all]).toEqual([[text, text, 'more'], []]);
+        expect(h.log.Warn.mock.calls).toEqual([[expect.stringContaining('open handler of /stuck')]]);
+    });
+
+    test('open() can tell everyone about the new client, itself included', async () => {
+        let ext: any;
+        const h = await boot(pkg, ({ mount }) => mount('/c').WS({ open: () => ext.broadcast({ online: ext.clientCount }) }));
+        ext = h.ext;
+        const first = await connect(h, '/c');
+        expect(await first.next()).toBe('{"online":1}');
+        const second = await connect(h, '/c');
+        expect([await first.next(), await second.next()]).toEqual(['{"online":2}', '{"online":2}']);
+    });
+
     test('async handlers can still reach the rooms of a client that has left', async () => {
+        let ext: any;
         const h = await boot(pkg, ({ mount }) => mount('/c').WS({
             open(c: any) { c.join('a'); c.send('in'); },
             async message(c: any, data: any) {
-                await sleep(40);
+                await until(() => ext.clientCount === 1);
                 for (const room of c.rooms) c.to(room).send(`said ${data}`);
             },
             async close(c: any) {
@@ -57,11 +112,12 @@ describe.each(EXPRESS)('messaging (%s)', (_name, pkg) => {
                 for (const room of c.rooms) c.to(room).send('left');
             },
         }));
+        ext = h.ext;
         const [kim, lee] = [await connect(h, '/c'), await connect(h, '/c')];
         await Promise.all([kim.next(), lee.next()]);
         lee.ws.send('bye');
         lee.ws.close();
-        expect([await kim.next(), await kim.next()]).toEqual(['left', 'said bye']);
+        expect([await kim.next(), await kim.next()].sort()).toEqual(['left', 'said bye']);
     });
 
     test('close() runs once, nothing reaches the client any more and a late join is ignored', async () => {

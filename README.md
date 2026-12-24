@@ -110,13 +110,15 @@ the connection.
   short-lived, because query strings end up in logs.
 - **A page cannot read why it was refused.** Browsers report every refusal as `onclose` with code 1006 and show
   the status only in the network tab. If the page has to know, let the connection open and end it in `open` with
-  a code of your own, such as `client.close(4401, 'please log in')`.
+  a code of your own, such as `client.close(4401, 'please log in')`. Rooms and broadcasts do not reach a client
+  before its `open` has finished.
 - **The guard runs once, on connecting.** The socket stays open when the token expires or the user logs out.
   End it yourself with `client.close(4001, 'session ended')`.
 - **Other websites are refused.** Browsers can send your users' cookies along with a WebSocket that another site
-  opens, and they apply no CORS to it. So the extension compares the `Origin` header with the host that was asked
-  for and answers 403 if they differ. List further sites of yours in `origins`. Clients without that header, which
-  are not browsers, are allowed: your guard decides about them.
+  opens, and they apply no CORS to it. So the extension compares the `Origin` header with the address that was
+  asked for and answers 403 if they differ. A page that was loaded without TLS counts as another site when the
+  server knows that the WebSocket uses TLS. List further sites of yours in `origins`. Clients without that header,
+  which are not browsers, are allowed: your guard decides about them.
 
 The framework's CORS middleware also sees these requests and may log `CORS blocked`. It does not stop a
 WebSocket; add the site to `CORS_WHITELIST` to silence it.
@@ -148,7 +150,7 @@ The returned object is what you export and import:
 
 | Handler | Called |
 |---|---|
-| `open(client, req)` | When the connection is open. Messages wait until a returned promise settles. |
+| `open(client, req)` | When the connection is open. Until a returned promise settles, the client's messages wait, and so do rooms and broadcasts for it. |
 | `message(client, data)` | For each message. `data` is a string, or a `Buffer` for binary messages. |
 | `close(client, code, reason)` | Once, when the connection is gone and `open` has settled. |
 
@@ -208,6 +210,7 @@ location / {
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection $connection_upgrade;
     proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
 }
 
 # Outside of the server block:
@@ -217,8 +220,9 @@ map $http_upgrade $connection_upgrade {
 }
 ```
 
-If the proxy cannot keep `Host`, let it send `X-Forwarded-Host`. That counts only while the app trusts the proxy
-(`TRUST_PROXY`). Keep `heartbeatInterval` below the proxy's idle timeout, which is 60 seconds in nginx.
+If the proxy cannot keep `Host`, let it send `X-Forwarded-Host`. `X-Forwarded-Proto` tells the server that the client
+uses TLS. Both count only while the app trusts the proxy (`TRUST_PROXY`). Keep `heartbeatInterval` below the proxy's
+idle timeout, which is 60 seconds in nginx.
 
 ## When a connection is refused
 

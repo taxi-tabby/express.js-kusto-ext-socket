@@ -63,7 +63,7 @@ export class RoomHub {
     private deliver(clients: ReadonlySet<Connection> | undefined, data: unknown, except?: Connection): void {
         const message = encode(data);
         clients?.forEach((client) => {
-            if (client !== except) client.transmit(message);
+            if (client !== except) client.deliver(message);
         });
     }
 }
@@ -76,6 +76,9 @@ export class Connection implements SocketClient {
     /** Route address for the log. The query string is left out because tokens travel in it. */
     private readonly path: string;
     private bytesSeen = -1;
+    /** What others sent while `open` was running. It waits, because `open` may still refuse this client. */
+    private held?: Message[] = [];
+    private heldBytes = 0;
 
     constructor(
         readonly ws: WebSocket,
@@ -127,16 +130,31 @@ export class Connection implements SocketClient {
         this.ws.close(code, reason);
     }
 
-    transmit({ payload, binary }: Message): boolean {
-        const { ws, hub } = this;
-        if (ws.readyState !== ws.OPEN) return false;
-        if (hub.maxBuffered > 0 && ws.bufferedAmount > hub.maxBuffered) {
-            this.log.Warn(`[kusto-socket] Cut a client of ${this.path} that does not keep up, ${ws.bufferedAmount} bytes were waiting.`);
-            ws.terminate();
-            return false;
+    /** Pass on a message to a room or to everyone, once `open` has settled. */
+    deliver(message: Message): void {
+        if (!this.held) this.transmit(message);
+        else if (this.canTakeMore()) {
+            this.held.push(message);
+            this.heldBytes += message.payload.byteLength;
         }
-        ws.send(payload, { binary });
+    }
+
+    private transmit({ payload, binary }: Message): boolean {
+        if (!this.canTakeMore()) return false;
+        this.ws.send(payload, { binary });
         return true;
+    }
+
+    /** Whether the connection is open and keeps up. If it does not keep up, it is cut. */
+    private canTakeMore(): boolean {
+        const { ws, hub: { maxBuffered } } = this;
+        if (ws.readyState !== ws.OPEN) return false;
+        const waiting = ws.bufferedAmount + this.heldBytes;
+        if (maxBuffered === 0 || waiting <= maxBuffered) return true;
+        const reason = this.held ? `because the open handler of ${this.path} takes too long` : `of ${this.path} that does not keep up`;
+        this.log.Warn(`[kusto-socket] Cut a client ${reason}, ${waiting} bytes were waiting.`);
+        ws.terminate();
+        return false;
     }
 
     /** Cut the connection if nothing has arrived since the last ping, not even the answer to it. */
@@ -148,10 +166,14 @@ export class Connection implements SocketClient {
         ws.ping();
     }
 
-    /** Messages stay in the socket until `open` has settled. */
+    /** Messages in both directions wait until `open` has settled. */
     private async open(req: Request): Promise<void> {
         this.ws.pause();
         await this.run('open', () => this.handlers.open?.(this, req));
+        const held = this.held!;
+        this.held = undefined;
+        this.heldBytes = 0;
+        held.forEach((message) => this.transmit(message));
         this.ws.resume();
     }
 
