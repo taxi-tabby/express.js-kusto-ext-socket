@@ -219,28 +219,76 @@ describe.each(EXPRESS)('messaging (%s)', (_name, pkg) => {
     });
 });
 
-// Nothing below depends on the Express version.
+// Does not depend on the Express version.
+describe('heartbeat', () => {
+    // The sockets are real, but the tests decide when the next ping is due. So a slow computer changes nothing.
+    beforeEach(() => {
+        jest.useFakeTimers({
+            doNotFake: ['Date', 'hrtime', 'nextTick', 'performance', 'queueMicrotask', 'setImmediate', 'clearImmediate', 'setTimeout', 'clearTimeout'],
+        });
+    });
+    afterEach(() => { jest.useRealTimers(); });
 
-test('heartbeat drops a client that stops answering and keeps a live one', async () => {
-    const h = await boot('express', ({ mount }) => mount('/c').WS({ open() {} }), { heartbeatInterval: 400 });
-    const live = await connect(h, '/c');
-    const dead = await connect(h, '/c', { autoPong: false });
-    expect(h.ext.clientCount).toBe(2);
-    expect(await dead.closed).toBe(1006);
-    await new Promise((r) => live.ws.once('ping', r));
-    expect(live.ws.readyState).toBe(live.ws.OPEN);
-    expect(h.ext.clientCount).toBe(1);
-});
+    test('drops a client that has not answered by the next ping, and keeps one that has', async () => {
+        const sockets: any[] = [];
+        const h = await boot('express', ({ mount }) => mount('/c').WS({ open: (c: any) => { sockets.push(c.ws); } }));
+        const live = await connect(h, '/c');
+        const dead = await connect(h, '/c', { autoPong: false });
+        for (let i = 0; i < 3; i++) {
+            const answered = new Promise((r) => sockets[0].once('pong', r));
+            jest.advanceTimersByTime(30_000);
+            await answered;
+        }
+        expect(await dead.closed).toBe(1006);
+        await until(() => h.ext.clientCount === 1);
+        expect(live.ws.readyState).toBe(live.ws.OPEN);
+    });
 
-test('heartbeat spares a client that keeps sending, and one whose open() takes long', async () => {
-    let settled = false;
-    const h = await boot('express', ({ mount }) => {
-        mount('/busy').WS({ message() {} });
-        mount('/slow').WS({ async open() { await sleep(1300); settled = true; } });
-    }, { heartbeatInterval: 400 });
-    const busy = await connect(h, '/busy', { autoPong: false });
-    // Fills what the server buffers while open() runs, so that the answers to its pings get stuck behind it.
-    (await connect(h, '/slow')).ws.send('x'.repeat(500_000));
-    while (!settled) { busy.ws.send('x'); await sleep(20); }
-    expect(h.ext.clientCount).toBe(2);
+    test('spares a client that sends something, even if it does not answer', async () => {
+        let received = 0;
+        const h = await boot('express', ({ mount }) => mount('/c').WS({ message() { received++; } }), { heartbeatInterval: 1000 });
+        const busy = await connect(h, '/c', { autoPong: false });
+        for (let i = 1; i <= 3; i++) {
+            jest.advanceTimersByTime(1000);
+            busy.ws.send('x');
+            await until(() => received === i);
+        }
+        jest.advanceTimersByTime(2000); // silent for a whole round
+        expect(await busy.closed).toBe(1006);
+    });
+
+    test('spares a client whose open() takes long', async () => {
+        let finish = () => {};
+        const finished = new Promise<void>((resolve) => { finish = resolve; });
+        let received = 0;
+        const h = await boot('express', ({ mount }) => {
+            mount('/c').WS({ open: () => finished, message() { received++; } });
+        }, { heartbeatInterval: 1000 });
+        const c = await connect(h, '/c');
+        // More than the server takes in while open() runs, so the answers to its pings get stuck behind this.
+        c.ws.send('x'.repeat(500_000));
+        for (let i = 0; i < 4; i++) {
+            const pinged = new Promise((r) => c.ws.once('ping', r));
+            jest.advanceTimersByTime(1000);
+            await Promise.race([pinged, c.closed]);
+        }
+        finish();
+        await new Promise((r) => process.nextTick(r)); // open() has settled, but nothing has been read since
+        jest.advanceTimersByTime(1000);
+        await until(() => received === 1);
+        expect(h.ext.clientCount).toBe(1);
+    });
+
+    test('runs only while there are clients, and never with 0', async () => {
+        for (const [heartbeatInterval, timers] of [[1000, 1], [0, 0]]) {
+            const h = await boot('express', ({ mount }) => mount('/c').WS({ open() {} }), { heartbeatInterval });
+            for (let i = 0; i < 2; i++) {
+                const c = await connect(h, '/c');
+                expect(jest.getTimerCount()).toBe(timers);
+                c.ws.close();
+                await until(() => h.ext.clientCount === 0);
+                expect(jest.getTimerCount()).toBe(0);
+            }
+        }
+    });
 });
