@@ -80,9 +80,10 @@ describe.each(EXPRESS)('handshake (%s)', (_name, pkg) => {
         expect(proxied.log.Warn).toHaveBeenCalledWith(expect.stringMatching(/from http:\/\/site\.example, .* as 'https:\/\/site\.example'/));
     });
 
-    test.each([
+    test.each<[string, boolean]>([
         ['this version of Node', false],
-        ['a version without shouldUpgradeCallback', true],
+        // Cannot be imitated from Node 26 on, which reads the body of an upgrade request itself.
+        ...(parseInt(process.versions.node) < 26 ? [['a version without shouldUpgradeCallback', true] as [string, boolean]] : []),
     ])('an upgrade other than WebSocket (h2c) is served as ordinary HTTP on %s', async (_n, older) => {
         const h = await boot(pkg, ({ app, express, mount }) => {
             mount('/chat').WS(hello);

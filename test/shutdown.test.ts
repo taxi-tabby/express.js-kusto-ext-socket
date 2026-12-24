@@ -9,7 +9,8 @@ describe.each(EXPRESS)('shutdown (%s)', (_name, pkg) => {
         const c = await connect(h, '/c');
         await stop(h.server);
         expect(await c.closed).toBe(1001);
-        expect(h.ext.clientCount).toBe(0);
+        // The server can report the end of its last connection before that connection does.
+        await until(() => h.ext.clientCount === 0);
     });
 
     test('a client that ignores the close frame is cut after closeTimeout', async () => {
