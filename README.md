@@ -184,11 +184,11 @@ Another library, such as Socket.IO, needs a port of its own.
 
 **Stopping the server.** `app.stop()` and `app.drain()` accept no new connections, close the open ones with 1001
 and cut whatever is left after `closeTimeout`. They do not wait for your `close` handlers, and `stop()` disconnects
-the database. The framework handles no signals either, so for a clean end on every deploy add this to
+the database. The framework handles no signals either, so for a clean end on every deploy add this to the end of
 `src/index.ts`:
 
 ```typescript
-process.on('SIGTERM', async () => {
+async function shutdown(): Promise<void> {
     const { default: sockets } = await import('./app/extensions/socket');
     const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     await app.drain();
@@ -196,8 +196,15 @@ process.on('SIGTERM', async () => {
     await wait(1000); // for async `close` handlers that still need the database
     await app.stop();
     process.exit(0);
-});
+}
+process.on('SIGTERM', shutdown);
 ```
+
+Have only one such function. If there are two, the faster one ends the process while the other still waits. So if your
+project already handles `SIGTERM`, for example as the framework's docs show, change that code instead of adding this. If
+you use `@expressjs-kusto/schedule`, take
+[the function for both](https://github.com/taxi-tabby/express.js-kusto-ext-schedule#with-expressjs-kustosocket), or its
+running jobs are cut off.
 
 ## Behind a proxy
 
