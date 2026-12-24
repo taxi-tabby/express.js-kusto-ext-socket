@@ -4,8 +4,6 @@ WebSocket routes for the [Express.js-Kusto](https://github.com/taxi-tabby/expres
 The file path is the address, and the middleware and `WITH()` guards of your HTTP routes work for sockets too.
 Rooms, broadcast, heartbeat, an Origin check and a clean shutdown are included. No changes to framework core.
 
-> **Status:** complete, but not published to npm yet.
-
 ## Setup
 
 Requires an Express.js-Kusto project with the extension system (`src/app/extensions/`) and Node.js 20 or later.
@@ -13,9 +11,6 @@ Requires an Express.js-Kusto project with the extension system (`src/app/extensi
 ```bash
 npm install @expressjs-kusto/socket
 ```
-
-Until it is on npm, build the package yourself: in a clone of this repository run `npm install`,
-`npm run build` and `npm pack`, then `npm install <path to the .tgz>` in your project.
 
 ### 1. Activate the extension
 
