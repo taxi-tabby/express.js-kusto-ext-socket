@@ -1,6 +1,6 @@
 {
   "name": "@expressjs-kusto/socket",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "WebSocket extension for the Express.js-Kusto framework — adds router.WS(...) with rooms, broadcast, heartbeat and connection authorization.",
   "keywords": [
     "express",
