@@ -1,4 +1,5 @@
-import type { Express, Router, RequestHandler } from 'express';
+import type { Express, Request, Router, RequestHandler } from 'express';
+import type { WebSocket } from 'ws';
 
 /**
  * Minimal structural mirror of the Express.js-Kusto core extension contract
@@ -50,4 +51,78 @@ export interface KustoExtension {
     routerMethods?: Record<string, (ctx: KustoRouterContext, ...args: any[]) => void>;
     onInit?(ctx: KustoExtensionInitContext): void | Promise<void>;
     onBuild?(ctx: KustoExtensionBuildContext): void | Promise<void>;
+}
+
+/** Options of `socket()`. Numbers are milliseconds or bytes, from 0 to 2147483647. */
+export interface SocketExtensionOptions {
+    /**
+     * Browser origins allowed besides the server's own host, e.g. `['https://example.com']`.
+     * `'*'` allows every site. A client that sends no `Origin` header (not a browser) is always allowed.
+     */
+    origins?: readonly string[] | '*';
+    /** How often to ping. A client that stays silent until the next ping is cut. `0` turns it off. Default 30000. */
+    heartbeatInterval?: number;
+    /** Largest message a client may send. A larger one closes its connection with 1009. `0` means no limit. Default 1 MiB. */
+    maxPayload?: number;
+    /** A client with more than this still waiting to be sent is cut on the next `send`. `0` means no limit. Default 1 MiB. */
+    maxBuffered?: number;
+    /** How long a client may take to confirm that the connection closes, before it is cut. Default 5000. */
+    closeTimeout?: number;
+    /** How long middleware may take before the connection is refused with 503. `0` means no limit. Default 10000. */
+    handshakeTimeout?: number;
+}
+
+/** Options of one `WS()` route. */
+export interface SocketRouteOptions {
+    /** Summary shown in the API docs. */
+    summary?: string;
+}
+
+/** Where a message goes. Strings and binary data are sent as they are, anything else as JSON. */
+export interface SocketTarget {
+    send(data: unknown): void;
+}
+
+/** One connected client. */
+export interface SocketClient {
+    /** Free storage for this connection. */
+    readonly data: Record<string, any>;
+    /** Rooms this client is in, or was in when its connection ended. So `close` can tell them who left. */
+    readonly rooms: ReadonlySet<string>;
+    /** The underlying `ws` socket. */
+    readonly ws: WebSocket;
+    /**
+     * Send to this client. Strings and binary data are sent as they are, anything else as JSON.
+     * Returns `false` if the connection is closing, or was cut because the client does not keep up.
+     */
+    send(data: unknown): boolean;
+    join(room: string): void;
+    leave(room: string): void;
+    /** Everyone in `room` except this client. */
+    to(room: string): SocketTarget;
+    /** Close the connection. `code` is 1000 (default) or 3000-4999, `reason` at most 123 bytes. */
+    close(code?: number, reason?: string): void;
+}
+
+/**
+ * Handlers of a `WS()` route. All may be async. If one throws or rejects, the error is logged and only
+ * that connection is closed, with 1011.
+ */
+export interface SocketHandlers {
+    /** The connection is open. Messages wait until a returned promise settles. */
+    open?(client: SocketClient, req: Request): unknown;
+    /** Text arrives as a string, binary data as a Buffer. */
+    message?(client: SocketClient, data: string | Buffer): unknown;
+    /** The connection is gone. Runs once, after `open` has settled. */
+    close?(client: SocketClient, code: number, reason: string): unknown;
+}
+
+/** The extension object. Import it from the activation file to reach clients from any route. */
+export interface SocketExtension extends KustoExtension {
+    /** Everyone in `room`. */
+    to(room: string): SocketTarget;
+    /** Send to every connected client. */
+    broadcast(data: unknown): void;
+    /** Number of connected clients. */
+    readonly clientCount: number;
 }

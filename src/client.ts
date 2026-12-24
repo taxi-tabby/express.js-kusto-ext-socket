@@ -1,0 +1,167 @@
+import type { Socket } from 'net';
+import { types } from 'util';
+import type { Request } from 'express';
+import type { WebSocket } from 'ws';
+import type { KustoLog, SocketClient, SocketHandlers, SocketTarget } from './types';
+
+/** A message as it goes on the wire. Encoded once, however many clients receive it. */
+interface Message {
+    payload: ArrayBufferView | ArrayBufferLike;
+    binary: boolean;
+}
+
+function encode(data: unknown): Message {
+    if (ArrayBuffer.isView(data) || types.isAnyArrayBuffer(data)) return { payload: data, binary: true };
+    const text = typeof data === 'string' ? data : JSON.stringify(data);
+    if (text === undefined) throw new TypeError(`[kusto-socket] Cannot send a value of type ${typeof data}.`);
+    return { payload: Buffer.from(text), binary: false };
+}
+
+/** The connected clients of one extension and the rooms they are in. */
+export class RoomHub {
+    readonly clients = new Set<Connection>();
+    private readonly rooms = new Map<string, Set<Connection>>();
+    private heartbeat?: NodeJS.Timeout;
+
+    constructor(private readonly heartbeatInterval: number, readonly maxBuffered: number) {}
+
+    add(client: Connection): void {
+        this.clients.add(client);
+        if (this.heartbeatInterval > 0 && !this.heartbeat) {
+            this.heartbeat = setInterval(() => this.clients.forEach((each) => each.checkAlive()), this.heartbeatInterval).unref();
+        }
+    }
+
+    remove(client: Connection): void {
+        this.clients.delete(client);
+        client.rooms.forEach((room) => this.leave(client, room));
+        if (this.clients.size === 0) {
+            clearInterval(this.heartbeat);
+            this.heartbeat = undefined;
+        }
+    }
+
+    join(client: Connection, room: string): void {
+        const members = this.rooms.get(room);
+        if (members) members.add(client);
+        else this.rooms.set(room, new Set([client]));
+    }
+
+    leave(client: Connection, room: string): void {
+        const members = this.rooms.get(room);
+        if (members?.delete(client) && members.size === 0) this.rooms.delete(room);
+    }
+
+    to(room: string, except?: Connection): SocketTarget {
+        return { send: (data) => this.deliver(this.rooms.get(room), data, except) };
+    }
+
+    broadcast(data: unknown): void {
+        this.deliver(this.clients, data);
+    }
+
+    private deliver(clients: ReadonlySet<Connection> | undefined, data: unknown, except?: Connection): void {
+        const message = encode(data);
+        clients?.forEach((client) => {
+            if (client !== except) client.transmit(message);
+        });
+    }
+}
+
+/** One open connection. It stays in the hub until its socket is closed. */
+export class Connection implements SocketClient {
+    readonly data: Record<string, any> = {};
+    readonly rooms = new Set<string>();
+    private readonly socket: Socket;
+    /** Route address for the log. The query string is left out because tokens travel in it. */
+    private readonly path: string;
+    private bytesSeen = -1;
+
+    constructor(
+        readonly ws: WebSocket,
+        req: Request,
+        private readonly handlers: SocketHandlers,
+        private readonly hub: RoomHub,
+        private readonly log: KustoLog,
+    ) {
+        this.socket = req.socket;
+        this.path = req.originalUrl.split('?')[0];
+        hub.add(this);
+
+        // Without this listener a broken frame from a client would end the process. 'close' follows it anyway.
+        ws.on('error', () => {});
+        ws.on('message', (data, isBinary) => {
+            // Already closing, for example after a failed `open`: this client is no longer served.
+            if (ws.readyState !== ws.OPEN) return;
+            void this.run('message', () => handlers.message?.(this, isBinary ? data as Buffer : data.toString()));
+        });
+        const opened = this.open(req);
+        ws.on('close', async (code, reason) => {
+            hub.remove(this);
+            await opened;
+            await this.run('close', () => handlers.close?.(this, code, reason.toString()));
+        });
+    }
+
+    send(data: unknown): boolean {
+        return this.transmit(encode(data));
+    }
+
+    join(room: string): void {
+        // An async handler can still be running after its client has left. Nothing would undo a join then.
+        if (!this.hub.clients.has(this)) return;
+        this.rooms.add(room);
+        this.hub.join(this, room);
+    }
+
+    leave(room: string): void {
+        this.rooms.delete(room);
+        this.hub.leave(this, room);
+    }
+
+    to(room: string): SocketTarget {
+        return this.hub.to(room, this);
+    }
+
+    close(code = 1000, reason?: string): void {
+        this.ws.close(code, reason);
+    }
+
+    transmit({ payload, binary }: Message): boolean {
+        const { ws, hub } = this;
+        if (ws.readyState !== ws.OPEN) return false;
+        if (hub.maxBuffered > 0 && ws.bufferedAmount > hub.maxBuffered) {
+            this.log.Warn(`[kusto-socket] Cut a client of ${this.path} that does not keep up, ${ws.bufferedAmount} bytes were waiting.`);
+            ws.terminate();
+            return false;
+        }
+        ws.send(payload, { binary });
+        return true;
+    }
+
+    /** Cut the connection if nothing has arrived since the last ping, not even the answer to it. */
+    checkAlive(): void {
+        const { ws, socket: { bytesRead } } = this;
+        if (bytesRead === this.bytesSeen) return ws.terminate();
+        // A paused socket is not read, so silence proves nothing. Judge it after a full round of reading.
+        this.bytesSeen = ws.isPaused ? -1 : bytesRead;
+        ws.ping();
+    }
+
+    /** Messages stay in the socket until `open` has settled. */
+    private async open(req: Request): Promise<void> {
+        this.ws.pause();
+        await this.run('open', () => this.handlers.open?.(this, req));
+        this.ws.resume();
+    }
+
+    /** Run a handler. A failure costs this connection, never the process. */
+    private async run(name: string, handler: () => unknown): Promise<void> {
+        try {
+            await handler();
+        } catch (error) {
+            this.log.Error(`[kusto-socket] The ${name} handler of ${this.path} failed`, { error });
+            this.ws.close(1011);
+        }
+    }
+}
