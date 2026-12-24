@@ -143,6 +143,15 @@ describe.each(EXPRESS)('handshake (%s)', (_name, pkg) => {
         expect(leftBehind).toEqual([0, 0]);
     });
 
+    test('a handshake whose body is still on its way is refused after the request before it has been answered', async () => {
+        const h = await boot(pkg, ({ app, mount }) => {
+            app.get('/slow', (_q: any, res: any) => setTimeout(() => res.send('slow'), 40));
+            mount('/chat').WS(hello);
+        });
+        expect(await raw(h, `GET /slow HTTP/1.1\r\nHost: a\r\n\r\n${handshake('/chat', 'Content-Length: 5\r\n')}he`))
+            .toMatch(/^HTTP\/1\.1 200 OK[^]*slow[^]*400 Bad Request/);
+    });
+
     test('a handshake sent behind a large answer does not hold that answer up', async () => {
         const h = await boot(pkg, ({ app, mount }) => {
             app.get('/big', (_q: any, res: any) => Readable.from(Array(64).fill('#'.repeat(65536))).pipe(res));

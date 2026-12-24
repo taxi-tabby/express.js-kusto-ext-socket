@@ -43,11 +43,11 @@ export function attachServer(server: Server, app: Express, options: UpgradeOptio
     server.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => {
         // Node has removed its own listener. Without one, a connection reset would end the process.
         socket.on('error', ignore);
-        if (!isWebSocket(req)) return whenFree(socket, handshakeTimeout, () => serveAsHttp(server, req, socket, head));
+        if (!isWebSocket(req)) return whenFree(req, handshakeTimeout, () => serveAsHttp(server, req, socket, head));
 
         sockets.add(socket);
         socket.once('close', () => sockets.delete(socket));
-        whenFree(socket, handshakeTimeout, () => {
+        whenFree(req, handshakeTimeout, () => {
             if (closing) return refuse(socket, 503);
             if (req.method !== 'GET') return refuse(socket, 405, 'Allow: GET\r\n');
             if (hasBody(req)) return refuse(socket, 400);
@@ -168,10 +168,13 @@ function lookAfter(socket: Socket, res: ServerResponse): () => void {
 }
 
 /**
- * Run once the requests that the client sent earlier on this socket have been answered. If nothing happens
- * on the socket for `timeout` ms it is cut, because unread data can hide that the client has left.
+ * Run once the requests that the client sent before `req` have been answered. If nothing happens on the
+ * socket for `timeout` ms it is cut, because unread data can hide that the client has left.
  */
-function whenFree(socket: Socket, timeout: number, run: () => void): void {
+function whenFree(req: IncomingMessage, timeout: number, run: () => void): void {
+    // Not what the 'upgrade' listener receives: while a body is on its way, that is a wrapper since Node 26,
+    // and earlier requests cannot be seen on it.
+    const { socket } = req;
     const earlier: ServerResponse | null | undefined = (socket as any)._httpMessage;
     if (!earlier) {
         if (socket.writable) run();
@@ -183,7 +186,7 @@ function whenFree(socket: Socket, timeout: number, run: () => void): void {
     earlier.once('close', () => {
         release();
         socket.setTimeout(0, hangUp);
-        if (!socket.destroyed) return whenFree(socket, timeout, run);
+        if (!socket.destroyed) return whenFree(req, timeout, run);
         // Node tells only the response now that its client has left. Many handlers listen to the request.
         earlier.req.destroy();
     });
