@@ -237,6 +237,25 @@ describe.each(EXPRESS)('handshake (%s)', (_name, pkg) => {
         expect(opened).not.toHaveBeenCalled();
     });
 
+    test('a client that is hanging up when the middleware calls next() has left and was not refused', async () => {
+        const events: string[] = [];
+        const opened = jest.fn();
+        const h = await boot(pkg, ({ app, mount }) => {
+            app.use((req: any, res: any, next: any) => {
+                res.on('finish', () => events.push(`finish ${res.statusCode}`));
+                res.on('close', () => events.push('close'));
+                req.socket.once('end', () => next());
+            });
+            mount('/chat').WS({ open: opened });
+        });
+        tcp(h, handshake('/chat')).end();
+        await until(() => events.includes('close'));
+        await sleep(20);
+        // 'finish' would tell the request log and metrics about an answer that nobody has sent.
+        expect(events).toEqual(['close']);
+        expect(opened).not.toHaveBeenCalled();
+    });
+
     test('a large HTTP answer to a handshake arrives completely', async () => {
         const h = await boot(pkg, ({ app }) => {
             app.get('/big', (_q: any, res: any) => Readable.from(Array(64).fill('x'.repeat(65536))).pipe(res));

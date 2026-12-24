@@ -115,8 +115,8 @@ export function attachServer(server: Server, app: Express, options: UpgradeOptio
         }, handshakeTimeout) : undefined;
 
         handshakes.set(req, (open) => {
-            // The client is gone, or a middleware has answered and called next() nevertheless.
-            if (settled || res.headersSent) return;
+            // The client is gone or hanging up, or a middleware has answered and called next() nevertheless.
+            if (settled || res.headersSent || !socket.writable) return;
             settle();
             res.detachSocket(socket);
             let opened: WebSocket | undefined;
