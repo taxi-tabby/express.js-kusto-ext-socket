@@ -199,7 +199,8 @@ Have only one such function. If there are two, the faster one ends the process w
 project already handles `SIGTERM`, for example as the framework's docs show, change that code instead of adding this. If
 you use `@expressjs-kusto/schedule`, take
 [the function for both](https://github.com/taxi-tabby/express.js-kusto-ext-schedule#with-expressjs-kustosocket), or its
-running jobs are cut off.
+running jobs are cut off. The same goes for the tasks of [`@expressjs-kusto/queue`](https://github.com/taxi-tabby/express.js-kusto-ext-queue):
+take [the function for all three](https://github.com/taxi-tabby/express.js-kusto-ext-queue#with-other-extensions).
 
 ## Behind a proxy
 
@@ -248,6 +249,7 @@ npm run build
 ## Related
 
 - [Express.js-Kusto](https://github.com/taxi-tabby/express.js-kusto) — the framework
+- [@expressjs-kusto/queue](https://github.com/taxi-tabby/express.js-kusto-ext-queue) — background tasks
 - [@expressjs-kusto/react](https://github.com/taxi-tabby/express.js-kusto-ext-react) — React rendering extension
 
 ## License
