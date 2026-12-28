@@ -36,6 +36,13 @@ export interface KustoExtensionInitContext {
     log: KustoLog;
 }
 
+/** Context for `onShutdown` (mirror of core `ExtensionShutdownContext`, core 0.7.0 and later). */
+export interface KustoExtensionShutdownContext {
+    graceMs: number;
+    drained: Promise<boolean>;
+    log: KustoLog;
+}
+
 /** Context for `onBuild` (mirror of core `ExtensionBuildContext`). */
 export interface KustoExtensionBuildContext {
     rootDir: string;
@@ -50,6 +57,7 @@ export interface KustoExtension {
     version?: string;
     routerMethods?: Record<string, (ctx: KustoRouterContext, ...args: any[]) => void>;
     onInit?(ctx: KustoExtensionInitContext): void | Promise<void>;
+    onShutdown?(ctx: KustoExtensionShutdownContext): void | Promise<void>;
     onBuild?(ctx: KustoExtensionBuildContext): void | Promise<void>;
 }
 
