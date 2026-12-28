@@ -53,10 +53,14 @@ export class RoomHub {
         });
     }
 
-    /** Resolves when no client is connected and no handler is running. */
-    idle(): Promise<void> {
+    /** Whether within `ms` no client is connected and no handler is running any more. */
+    idleWithin(ms: number): Promise<boolean> {
         return new Promise((resolve) => {
-            this.waiting.push(resolve);
+            const timer = setTimeout(resolve, ms, false);
+            this.waiting.push(() => {
+                clearTimeout(timer);
+                resolve(true);
+            });
             this.settle();
         });
     }

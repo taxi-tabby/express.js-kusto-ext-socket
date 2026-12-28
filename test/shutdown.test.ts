@@ -113,6 +113,22 @@ describe.each(EXPRESS)('shutdown (%s)', (_name, pkg) => {
         await done;
     });
 
+    test('onShutdown cuts a client that does not answer after the grace, and still waits for its close handler', async () => {
+        const events: string[] = [];
+        const h = await boot(pkg, ({ mount }) => mount('/c').WS({
+            async close() {
+                await new Promise((r) => setTimeout(r, 100));
+                events.push('closed');
+            },
+        }), { closeTimeout: 60_000 });
+        const c = await connect(h, '/c');
+        c.ws.pause();
+        h.server.close();
+        await h.ext.onShutdown!({ graceMs: 200, drained: Promise.resolve(true), log: h.log });
+        expect(events).toEqual(['closed']);
+        expect(h.log.Warn).not.toHaveBeenCalled();
+    });
+
     test('onShutdown gives up after the grace', async () => {
         const h = await boot(pkg, ({ mount }) => mount('/c').WS({ close: () => new Promise(() => {}) }));
         await connect(h, '/c');

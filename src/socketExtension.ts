@@ -4,6 +4,9 @@ import { parseOrigins } from './origin';
 import type { KustoLog, SocketExtension, SocketExtensionOptions, SocketHandlers, SocketRouteOptions } from './types';
 import { attachServer, handshakeOf } from './upgrade';
 
+/** How long the close handlers of clients that had to be cut may take. The core waits 5 s longer than the grace. */
+const CUT_SETTLE_MS = 2000;
+
 /** Create the extension. Export the result as default from `src/app/extensions/socket.ts`. */
 export function socket(options: SocketExtensionOptions = {}): SocketExtension {
     const upgradeOptions = {
@@ -32,12 +35,11 @@ export function socket(options: SocketExtensionOptions = {}): SocketExtension {
 
         // The server closes the clients itself when it stops listening. What is left is to wait for the handlers.
         async onShutdown({ graceMs }) {
-            let timer: NodeJS.Timeout | undefined;
-            const late = new Promise<'late'>((resolve) => { timer = setTimeout(resolve, graceMs, 'late'); });
-            if (await Promise.race([hub.idle(), late])) {
-                log.Warn(`[kusto-socket] Stopped after ${graceMs} ms, although clients were connected or handlers running.`);
-            }
-            clearTimeout(timer);
+            if (await hub.idleWithin(graceMs)) return;
+            // These have not answered yet. Their close handlers run only once they are gone.
+            hub.clients.forEach((client) => client.ws.terminate());
+            if (await hub.idleWithin(CUT_SETTLE_MS)) return;
+            log.Warn(`[kusto-socket] Stopped although handlers were still running ${graceMs} ms after the server had stopped.`);
         },
 
         routerMethods: {

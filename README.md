@@ -181,14 +181,15 @@ Another library, such as Socket.IO, needs a port of its own.
 and cut whatever is left after `closeTimeout`. They do not wait for your handlers, and `stop()` disconnects the
 database.
 
-With core 0.7.0 or later there is nothing to add if your `src/index.ts` calls `app.shutdown()` when it gets a stop signal, as
-in every project created since then. It waits for your `message` and `close` handlers, together with the running requests and all other extensions, and
+With core 0.7.0 and version 0.2.0 of this extension, or later ones, there is nothing to add if your `src/index.ts` calls
+`app.shutdown()` when it gets a stop signal, as in every project created since then. It waits for your `message` and `close` handlers, together with the running requests and all other extensions, and
 disconnects the database last. In development (`NODE_ENV=development`) that file ends at once instead.
 
-If `src/index.ts` was made by an older version, replace its shutdown function, or add
+If `src/index.ts` was made by an older core, first update this extension to 0.2.0 or later, then replace its shutdown function, or add
 [the current one](https://github.com/taxi-tabby/express.js-kusto/blob/main/docs/01-core-architecture.md#서버-수명-keep-alive-와-종료-드레인).
 
-Core 0.6 and earlier has no `app.shutdown()`. There, add this to the end of `src/index.ts`:
+Core 0.6 and earlier has no `app.shutdown()`, and version 0.1.0 of this extension does not take part in it. With either
+of them, add this to the end of `src/index.ts`:
 
 ```typescript
 async function shutdown(): Promise<void> {
@@ -205,7 +206,7 @@ process.on('SIGTERM', shutdown);
 
 Have only one such function. If there are two, the faster one ends the process while the other still waits. With the
 schedule or queue extension as well, take
-[the function for all of them](https://github.com/taxi-tabby/express.js-kusto-ext-queue#older-cores).
+[the function for all of them](https://github.com/taxi-tabby/express.js-kusto-ext-queue#older-versions).
 
 ## Behind a proxy
 
