@@ -30,6 +30,16 @@ export function socket(options: SocketExtensionOptions = {}): SocketExtension {
             };
         },
 
+        // The server closes the clients itself when it stops listening. What is left is to wait for the handlers.
+        async onShutdown({ graceMs }) {
+            let timer: NodeJS.Timeout | undefined;
+            const late = new Promise<'late'>((resolve) => { timer = setTimeout(resolve, graceMs, 'late'); });
+            if (await Promise.race([hub.idle(), late])) {
+                log.Warn(`[kusto-socket] Stopped after ${graceMs} ms, although clients were connected or handlers running.`);
+            }
+            clearTimeout(timer);
+        },
+
         routerMethods: {
             WS(ctx, ...args) {
                 const { path, handlers, summary } = readRoute(args);

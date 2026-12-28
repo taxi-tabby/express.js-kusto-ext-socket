@@ -178,9 +178,17 @@ clients that are connected to the process that calls them.
 Another library, such as Socket.IO, needs a port of its own.
 
 **Stopping the server.** `app.stop()` and `app.drain()` accept no new connections, close the open ones with 1001
-and cut whatever is left after `closeTimeout`. They do not wait for your `close` handlers, and `stop()` disconnects
-the database. The framework handles no signals either, so for a clean end on every deploy add this to the end of
-`src/index.ts`:
+and cut whatever is left after `closeTimeout`. They do not wait for your handlers, and `stop()` disconnects the
+database.
+
+With core 0.7.0 or later there is nothing to add if your `src/index.ts` calls `app.shutdown()` when it gets a stop signal, as
+in every project created since then. It waits for your `message` and `close` handlers, together with the running requests and all other extensions, and
+disconnects the database last. In development (`NODE_ENV=development`) that file ends at once instead.
+
+If `src/index.ts` was made by an older version, replace its shutdown function, or add
+[the current one](https://github.com/taxi-tabby/express.js-kusto/blob/main/docs/01-core-architecture.md#서버-수명-keep-alive-와-종료-드레인).
+
+Core 0.6 and earlier has no `app.shutdown()`. There, add this to the end of `src/index.ts`:
 
 ```typescript
 async function shutdown(): Promise<void> {
@@ -195,12 +203,9 @@ async function shutdown(): Promise<void> {
 process.on('SIGTERM', shutdown);
 ```
 
-Have only one such function. If there are two, the faster one ends the process while the other still waits. So if your
-project already handles `SIGTERM`, for example as the framework's docs show, change that code instead of adding this. If
-you use `@expressjs-kusto/schedule`, take
-[the function for both](https://github.com/taxi-tabby/express.js-kusto-ext-schedule#with-expressjs-kustosocket), or its
-running jobs are cut off. The same goes for the tasks of [`@expressjs-kusto/queue`](https://github.com/taxi-tabby/express.js-kusto-ext-queue):
-take [the function for all three](https://github.com/taxi-tabby/express.js-kusto-ext-queue#with-other-extensions).
+Have only one such function. If there are two, the faster one ends the process while the other still waits. With the
+schedule or queue extension as well, take
+[the function for all of them](https://github.com/taxi-tabby/express.js-kusto-ext-queue#older-cores).
 
 ## Behind a proxy
 

@@ -22,6 +22,8 @@ export class RoomHub {
     readonly clients = new Set<Connection>();
     private readonly rooms = new Map<string, Set<Connection>>();
     private heartbeat?: NodeJS.Timeout;
+    private running = 0;
+    private waiting: (() => void)[] = [];
 
     constructor(private readonly heartbeatInterval: number, readonly maxBuffered: number) {}
 
@@ -39,6 +41,28 @@ export class RoomHub {
             clearInterval(this.heartbeat);
             this.heartbeat = undefined;
         }
+        this.settle();
+    }
+
+    /** Count a handler as running until it has settled. It must not reject. */
+    track(handler: Promise<void>): void {
+        this.running++;
+        void handler.then(() => {
+            this.running--;
+            this.settle();
+        });
+    }
+
+    /** Resolves when no client is connected and no handler is running. */
+    idle(): Promise<void> {
+        return new Promise((resolve) => {
+            this.waiting.push(resolve);
+            this.settle();
+        });
+    }
+
+    private settle(): void {
+        if (this.clients.size === 0 && this.running === 0) this.waiting.splice(0).forEach((resolve) => resolve());
     }
 
     join(client: Connection, room: string): void {
@@ -96,13 +120,13 @@ export class Connection implements SocketClient {
         ws.on('message', (data, isBinary) => {
             // Already closing, for example after a failed `open`: this client is no longer served.
             if (ws.readyState !== ws.OPEN) return;
-            void this.run('message', () => handlers.message?.(this, isBinary ? data as Buffer : data.toString()));
+            hub.track(this.run('message', () => handlers.message?.(this, isBinary ? data as Buffer : data.toString())));
         });
         const opened = this.open(req);
-        ws.on('close', async (code, reason) => {
+        ws.on('close', (code, reason) => {
+            // Tracked before the client is removed, so that the hub is not idle in between.
+            hub.track(opened.then(() => this.run('close', () => handlers.close?.(this, code, reason.toString()))));
             hub.remove(this);
-            await opened;
-            await this.run('close', () => handlers.close?.(this, code, reason.toString()));
         });
     }
 

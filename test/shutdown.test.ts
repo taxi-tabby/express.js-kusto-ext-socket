@@ -79,6 +79,50 @@ describe.each(EXPRESS)('shutdown (%s)', (_name, pkg) => {
         s.destroy();
     });
 
+    test('onShutdown waits for the close handlers of all clients', async () => {
+        const events: string[] = [];
+        const h = await boot(pkg, ({ mount }) => mount('/c').WS({
+            async close() {
+                await new Promise((r) => setTimeout(r, 100));
+                events.push('closed');
+            },
+        }));
+        await connect(h, '/c');
+        await connect(h, '/c');
+        h.server.close();
+        await h.ext.onShutdown!({ graceMs: 5000, drained: Promise.resolve(true), log: h.log });
+        expect(events).toEqual(['closed', 'closed']);
+        expect(h.log.Warn).not.toHaveBeenCalled();
+    });
+
+    test('onShutdown waits for a message handler whose client has left', async () => {
+        let finish!: () => void;
+        const h = await boot(pkg, ({ mount }) => mount('/c').WS({
+            message: () => new Promise<void>((r) => { finish = r; }),
+        }));
+        const c = await connect(h, '/c');
+        c.ws.send('x');
+        await until(() => !!finish);
+        h.server.close();
+        await until(() => h.ext.clientCount === 0);
+        let ended = false;
+        const done = Promise.resolve(h.ext.onShutdown!({ graceMs: 5000, drained: Promise.resolve(true), log: h.log })).then(() => { ended = true; });
+        await new Promise((r) => setTimeout(r, 100));
+        expect(ended).toBe(false);
+        finish();
+        await done;
+    });
+
+    test('onShutdown gives up after the grace', async () => {
+        const h = await boot(pkg, ({ mount }) => mount('/c').WS({ close: () => new Promise(() => {}) }));
+        await connect(h, '/c');
+        h.server.close();
+        const t = Date.now();
+        await h.ext.onShutdown!({ graceMs: 200, drained: Promise.resolve(true), log: h.log });
+        expect(Date.now() - t).toBeLessThan(5000);
+        expect(h.log.Warn).toHaveBeenCalledTimes(1);
+    });
+
     test('works again after the server is restarted', async () => {
         const h = await boot(pkg, ({ mount }) => mount('/c').WS({ open: (c: any) => c.send('hi') }));
         await connect(h, '/c');
